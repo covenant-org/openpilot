@@ -195,6 +195,7 @@ def hardware_thread(end_event, hw_queue) -> None:
   all_temp_filter = FirstOrderFilter(0., TEMP_TAU, DT_HW, initialized=False)
   offroad_temp_filter = FirstOrderFilter(0., TEMP_TAU, DT_HW, initialized=False)
   should_start_prev = False
+  onroad_prev = False
   in_car = False
   engaged_prev = False
   pwrsave = False
@@ -238,8 +239,22 @@ def hardware_thread(end_event, hw_queue) -> None:
         onroad_conditions["ignition"] = False
         cloudlog.error("panda timed out onroad")
 
-    # Run at 2Hz, plus either edge of ignition
-    ign_edge = (started_ts is not None) != all(onroad_conditions.values())
+    # Run at 2Hz, plus the frame on which either edge of ignition happens.
+    #
+    # covenant: an edge is the frame where the onroad conditions CHANGE, not
+    # every frame where they disagree with `started`. Upstream treats any
+    # disagreement as an edge, which assumes a blocked start is momentary. On
+    # our trucks it is not: continue.sh keeps IsDriverViewEnabled=True (camerad
+    # without ignition), and the J1939 panda firmware reports ignition while the
+    # engine runs, so the start stays blocked for the whole drive. deviceState
+    # was then published on every pandaStates frame (10 Hz instead of 2 Hz),
+    # manager's sm.all_checks(['deviceState']) failed on freq_ok, it stopped
+    # kicking AGNOS's /var/tmp/power_watchdog, and AGNOS's power_monitor
+    # powered the device off after 1 h. T136, 2026-12-05/06: four boots in a
+    # row ended at 3665-3678 s while driving.
+    onroad_now = all(onroad_conditions.values())
+    ign_edge = onroad_now != onroad_prev and (started_ts is not None) != onroad_now
+    onroad_prev = onroad_now
     if (sm.frame % round(SERVICE_LIST['pandaStates'].frequency * DT_HW) != 0) and not ign_edge:
       continue
 
